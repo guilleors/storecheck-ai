@@ -2,15 +2,15 @@ import csv
 import os
 import re
 import time
-from duckduckgo_search import DDGS
+from ddgs import DDGS
 
 ARCHIVO_SALIDA = "leads_linkedin.csv"
 
 CONSULTAS_LINKEDIN = [
-    'site:linkedin.com/in/ ("fundador" OR "cofundador" OR "dueño" OR "ceo") ("ecommerce" OR "tienda online") ("shopify" OR "tiendanube" OR "woocommerce") ("españa" OR "méxico" OR "argentina")',
-    'site:linkedin.com/in/ ("director de ecommerce" OR "gerente de ecommerce" OR "jefe de ecommerce") ("españa" OR "latam" OR "colombia" OR "chile")',
-    'site:linkedin.com/in/ ("fundador" OR "dueño") ("marca" OR "tienda") ("checkout" OR "carrito" OR "ventas online") ("españa" OR "latam")',
-    'site:linkedin.com/in/ ("ceo" OR "fundador") ("ecommerce") ("méxico" OR "argentina" OR "españa")',
+    "site:linkedin.com/in/ fundador ecommerce",
+    "site:linkedin.com/in/ dueño tienda online",
+    "site:linkedin.com/in/ ceo ecommerce españa",
+    "site:linkedin.com/in/ founder shopify ecommerce",
 ]
 
 

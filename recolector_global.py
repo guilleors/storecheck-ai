@@ -12,6 +12,7 @@ except ImportError:
 
 ARCHIVO_MAESTRO = "prospectos_storecheck.csv"
 HUNTER_API_KEY = os.getenv("HUNTER_API_KEY")  # Opcional
+SERPER_API_KEY = os.getenv("SERPER_API_KEY")  # Gratis en serper.dev
 CAMPOS_MAESTRO = ["nombre", "email", "web", "pais", "linkedin"]
 
 OBJETIVOS_GLOBALES = [
@@ -40,7 +41,7 @@ OBJETIVOS_GLOBALES = [
 
 
 def asegurar_cabecera_csv():
-    """Si prospectos_storecheck.csv existe sin la columna 'linkedin', migra su cabecera sin perder filas."""
+    """Si prospectos_storecheck.csv existe sin la columna 'linkedin', actualiza la cabecera conservando filas."""
     if not os.path.exists(ARCHIVO_MAESTRO) or os.path.getsize(ARCHIVO_MAESTRO) == 0:
         return
 
@@ -111,7 +112,7 @@ def es_email_valido(mail_limpio, patron_email, basura):
 
 
 def limpiar_url_linkedin(href):
-    """Normaliza una URL de LinkedIn eliminando parámetros de seguimiento."""
+    """Normaliza una URL de LinkedIn eliminando query strings o fragmentos"""
     if not href:
         return ""
     url = href.strip().split("?")[0].split("#")[0].rstrip("/")
@@ -159,7 +160,7 @@ def extraer_linkedin_de_paginas(paginas_html):
 def validar_tienda_y_extraer_datos(dominio):
     """
     1) Verifica que el sitio sea una tienda online real.
-    2) Extrae email público y enlace de LinkedIn (perfil o empresa) en home y páginas internas.
+    2) Si es tienda real, busca email público y enlace de LinkedIn en home y páginas internas.
     """
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
@@ -279,67 +280,85 @@ def buscar_en_hunter(dominio):
     return None, None
 
 
+def buscar_urls_serper(query, max_resultados=5):
+    """Consulta la API de Serper.dev y devuelve una lista de URLs."""
+    headers = {
+        "X-API-KEY": SERPER_API_KEY,
+        "Content-Type": "application/json",
+    }
+    payload = {"q": query, "num": max_resultados}
+    resp = requests.post("https://google.serper.dev/search", headers=headers, json=payload, timeout=10)
+    resp.raise_for_status()
+    data = resp.json()
+    return [item.get("link", "") for item in data.get("organic", []) if item.get("link")]
+
+
 def ejecutar_recoleccion(resultados_por_pais=5):
     asegurar_cabecera_csv()
     webs_vistas = cargar_webs_existentes()
     emails_vistos = set()
     print("🚀 Iniciando recolección autónoma global de tiendas (5 continentes)...\n")
 
-    with DDGS() as ddgs:
-        for obj in OBJETIVOS_GLOBALES:
-            pais = obj["pais"]
-            query = obj["query"]
-            print(f"🌍 Rastreando tiendas en {pais}...")
+    if not SERPER_API_KEY:
+        print("ℹ️ Tip: definí SERPER_API_KEY en el entorno para búsquedas rápidas sin bloqueos.\n")
 
-            try:
-                resultados = list(ddgs.text(query, max_results=resultados_por_pais))
-            except Exception as e:
-                print(f"⚠️ Error en búsqueda para {pais}: {e}")
+    for obj in OBJETIVOS_GLOBALES:
+        pais = obj["pais"]
+        query = obj["query"]
+        print(f"🌍 Rastreando tiendas en {pais}...")
+
+        try:
+            if SERPER_API_KEY:
+                urls = buscar_urls_serper(query, max_resultados=resultados_por_pais)
+            else:
+                with DDGS() as ddgs:
+                    urls = [r.get("href", "") for r in ddgs.text(query, max_results=resultados_por_pais)]
+        except Exception as e:
+            print(f"⚠️ Error en búsqueda para {pais}: {e}")
+            continue
+
+        for url in urls:
+            dominio = limpiar_dominio(url)
+
+            if not dominio or dominio in webs_vistas:
+                continue
+            webs_vistas.add(dominio)
+
+            print(f"   🔎 Analizando {dominio}...")
+            es_tienda, email, linkedin = validar_tienda_y_extraer_datos(dominio)
+
+            if not es_tienda:
+                print(f"   ⏭️ Descartado ({dominio} no parece una tienda con carrito activo)")
+                time.sleep(1.0)
                 continue
 
-            for res in resultados:
-                url = res.get("href", "")
-                dominio = limpiar_dominio(url)
+            nombre = "Equipo"
+            if not email:
+                nombre_hunter, email_hunter = buscar_en_hunter(dominio)
+                if email_hunter:
+                    nombre = nombre_hunter
+                    email = email_hunter
 
-                if not dominio or dominio in webs_vistas:
+            if email or linkedin:
+                email_norm = email.strip().lower() if email else ""
+                if email_norm and email_norm in emails_vistos:
+                    print(f"   ⏭️ Email duplicado en esta corrida ({email_norm})")
                     continue
-                webs_vistas.add(dominio)
+                if email_norm:
+                    emails_vistos.add(email_norm)
 
-                print(f"   🔎 Analizando {dominio}...")
-                es_tienda, email, linkedin = validar_tienda_y_extraer_datos(dominio)
+                info_extra = []
+                if email_norm:
+                    info_extra.append(f"Email: {email_norm}")
+                if linkedin:
+                    info_extra.append(f"LinkedIn: {linkedin}")
 
-                if not es_tienda:
-                    print(f"   ⏭️ Descartado ({dominio} no parece una tienda con carrito activo)")
-                    time.sleep(1.0)
-                    continue
+                print(f"   ✅ ¡Lead capturado! {' | '.join(info_extra)} ({pais})")
+                guardar_lead_maestro(nombre, email_norm, dominio, pais, linkedin)
+            else:
+                print(f"   ❌ Tienda verificada, pero sin email ni LinkedIn visible en {dominio}")
 
-                nombre = "Equipo"
-                if not email:
-                    nombre_hunter, email_hunter = buscar_en_hunter(dominio)
-                    if email_hunter:
-                        nombre = nombre_hunter
-                        email = email_hunter
-
-                if email or linkedin:
-                    email_norm = email.strip().lower() if email else ""
-                    if email_norm and email_norm in emails_vistos:
-                        print(f"   ⏭️ Email duplicado en esta corrida ({email_norm})")
-                        continue
-                    if email_norm:
-                        emails_vistos.add(email_norm)
-
-                    info_extra = []
-                    if email_norm:
-                        info_extra.append(f"Email: {email_norm}")
-                    if linkedin:
-                        info_extra.append(f"LinkedIn: {linkedin}")
-
-                    print(f"   ✅ ¡Lead capturado! {' | '.join(info_extra)} ({pais})")
-                    guardar_lead_maestro(nombre, email_norm, dominio, pais, linkedin)
-                else:
-                    print(f"   ❌ Tienda verificada, pero sin email ni LinkedIn visible en {dominio}")
-
-                time.sleep(1.5)
+            time.sleep(1.5)
 
     print(f"\n🏁 Recolección terminada. Base actualizada en '{ARCHIVO_MAESTRO}'.")
 

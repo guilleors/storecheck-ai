@@ -4,12 +4,16 @@ import csv
 import time
 import requests
 from bs4 import BeautifulSoup
-from duckduckgo_search import DDGS
+
+try:
+    from ddgs import DDGS
+except ImportError:
+    from duckduckgo_search import DDGS
 
 ARCHIVO_MAESTRO = "prospectos_storecheck.csv"
 HUNTER_API_KEY = os.getenv("HUNTER_API_KEY")  # Opcional
+CAMPOS_MAESTRO = ["nombre", "email", "web", "pais", "linkedin"]
 
-# Objetivos globales con cobertura real en los 5 continentes
 OBJETIVOS_GLOBALES = [
     # --- AMÉRICA ---
     {"pais": "América del Norte (US/CA)", "query": '"Powered by Shopify" OR "WooCommerce" "add to cart" site:.com OR site:.ca'},
@@ -35,6 +39,30 @@ OBJETIVOS_GLOBALES = [
 ]
 
 
+def asegurar_cabecera_csv():
+    """Si prospectos_storecheck.csv existe sin la columna 'linkedin', migra su cabecera sin perder filas."""
+    if not os.path.exists(ARCHIVO_MAESTRO) or os.path.getsize(ARCHIVO_MAESTRO) == 0:
+        return
+
+    with open(ARCHIVO_MAESTRO, mode="r", encoding="utf-8-sig", newline="") as f:
+        reader = csv.DictReader(f)
+        if reader.fieldnames and "linkedin" in [c.strip().lower() for c in reader.fieldnames]:
+            return
+        filas_previas = list(reader)
+
+    with open(ARCHIVO_MAESTRO, mode="w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=CAMPOS_MAESTRO)
+        writer.writeheader()
+        for fila in filas_previas:
+            writer.writerow({
+                "nombre": fila.get("nombre", ""),
+                "email": fila.get("email", ""),
+                "web": fila.get("web", ""),
+                "pais": fila.get("pais", ""),
+                "linkedin": "",
+            })
+
+
 def cargar_webs_existentes():
     """Evita volver a raspar dominios que ya están en la base maestra"""
     if not os.path.exists(ARCHIVO_MAESTRO):
@@ -44,19 +72,20 @@ def cargar_webs_existentes():
         return {limpiar_dominio(row["web"]) for row in reader if row.get("web") and limpiar_dominio(row["web"])}
 
 
-def guardar_lead_maestro(nombre, email, web, pais):
-    """Guarda el contacto listo para que lo consuma batch_auditor.py"""
+def guardar_lead_maestro(nombre, email, web, pais, linkedin=""):
+    """Guarda el contacto listo para batch_auditor.py y outreach en LinkedIn"""
+    asegurar_cabecera_csv()
     existe = os.path.exists(ARCHIVO_MAESTRO) and os.path.getsize(ARCHIVO_MAESTRO) > 0
     with open(ARCHIVO_MAESTRO, mode="a", newline="", encoding="utf-8-sig") as f:
-        campos = ["nombre", "email", "web", "pais"]
-        writer = csv.DictWriter(f, fieldnames=campos)
+        writer = csv.DictWriter(f, fieldnames=CAMPOS_MAESTRO)
         if not existe:
             writer.writeheader()
         writer.writerow({
             "nombre": nombre,
             "email": email,
             "web": web,
-            "pais": pais
+            "pais": pais,
+            "linkedin": linkedin
         })
 
 
@@ -81,23 +110,70 @@ def es_email_valido(mail_limpio, patron_email, basura):
     return True
 
 
-def validar_tienda_y_extraer_email(dominio):
+def limpiar_url_linkedin(href):
+    """Normaliza una URL de LinkedIn eliminando parámetros de seguimiento."""
+    if not href:
+        return ""
+    url = href.strip().split("?")[0].split("#")[0].rstrip("/")
+    if url.startswith("//"):
+        url = "https:" + url
+    elif not url.startswith("http"):
+        return ""
+    return url
+
+
+def extraer_linkedin_de_paginas(paginas_html):
     """
-    1) Verifica que el sitio sea una tienda online real (plataforma e-commerce o carrito/checkout activo).
-    2) Si es tienda real, busca emails públicos válidos en la home y páginas de contacto.
+    Busca enlaces a LinkedIn en el HTML descargado.
+    Prioriza perfiles personales (/in/) sobre páginas de empresa (/company/).
     """
-    headers = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"}
+    perfil_in = ""
+    perfil_company = ""
+
+    for html_doc in paginas_html:
+        soup = BeautifulSoup(html_doc, "html.parser")
+        for a in soup.find_all("a", href=True):
+            href = limpiar_url_linkedin(a["href"])
+            href_lower = href.lower()
+            if "linkedin.com/in/" in href_lower and not perfil_in:
+                perfil_in = href
+            elif "linkedin.com/company/" in href_lower and not perfil_company:
+                perfil_company = href
+
+        if not perfil_in and not perfil_company:
+            coincidencias = re.findall(
+                r"https?://(?:[a-z]{2,3}\.)?linkedin\.com/(?:in|company)/[a-zA-Z0-9\-_%]+",
+                html_doc,
+                flags=re.IGNORECASE,
+            )
+            for match in coincidencias:
+                url_limpia = limpiar_url_linkedin(match)
+                if "/in/" in url_limpia.lower() and not perfil_in:
+                    perfil_in = url_limpia
+                elif "/company/" in url_limpia.lower() and not perfil_company:
+                    perfil_company = url_limpia
+
+    return perfil_in or perfil_company
+
+
+def validar_tienda_y_extraer_datos(dominio):
+    """
+    1) Verifica que el sitio sea una tienda online real.
+    2) Extrae email público y enlace de LinkedIn (perfil o empresa) en home y páginas internas.
+    """
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+    }
     patron_email = r"^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$"
     patron_busqueda = r"[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}"
     basura = ["sentry.io", "wixpress.com", "example.com", "shopify.com", "domain.com", ".png", ".jpg", ".jpeg", ".webp", ".svg"]
 
-    # Paso 1: Verificar home para confirmar que es e-commerce real
     try:
         resp_home = requests.get(f"https://{dominio}", headers=headers, timeout=8)
         if resp_home.status_code != 200:
-            return False, None
+            return False, None, ""
     except Exception:
-        return False, None
+        return False, None, ""
 
     html_lower = resp_home.text.lower()
 
@@ -132,13 +208,25 @@ def validar_tienda_y_extraer_email(dominio):
 
     es_tienda = any(s in html_lower for s in senales_plataforma) or sum(1 for s in senales_compra if s in html_lower) >= 2
     if not es_tienda:
-        return False, None
+        return False, None, ""
 
-    # Paso 2: Extraer email empezando por la home ya descargada y luego páginas de contacto
     paginas_html = [resp_home.text]
-    rutas_contacto = ["/contact", "/contacto", "/pages/contact", "/pages/contacto", "/aviso-legal", "/policies/contact-information"]
+    rutas_internas = [
+        "/contact",
+        "/contacto",
+        "/pages/contact",
+        "/pages/contacto",
+        "/about",
+        "/about-us",
+        "/nosotros",
+        "/quienes-somos",
+        "/pages/about",
+        "/pages/nosotros",
+        "/aviso-legal",
+        "/policies/contact-information"
+    ]
 
-    for ruta in rutas_contacto:
+    for ruta in rutas_internas:
         try:
             r = requests.get(f"https://{dominio}{ruta}", headers=headers, timeout=6)
             if r.status_code == 200:
@@ -146,25 +234,31 @@ def validar_tienda_y_extraer_email(dominio):
         except Exception:
             continue
 
+    email_encontrado = None
     for html_doc in paginas_html:
         soup = BeautifulSoup(html_doc, "html.parser")
-        # Buscar primero en enlaces mailto:
         for a in soup.find_all("a", href=True):
             href = a["href"].strip()
             if href.lower().startswith("mailto:"):
                 mail_limpio = href.split(":", 1)[1].split("?")[0].strip().lower()
                 if es_email_valido(mail_limpio, patron_email, basura):
-                    return True, mail_limpio
+                    email_encontrado = mail_limpio
+                    break
+        if email_encontrado:
+            break
 
-        # Buscar en el texto visible
         texto = soup.get_text(" ")
         encontrados = re.findall(patron_busqueda, texto)
         for mail in encontrados:
             mail_limpio = mail.lower().strip()
             if es_email_valido(mail_limpio, patron_email, basura):
-                return True, mail_limpio
+                email_encontrado = mail_limpio
+                break
+        if email_encontrado:
+            break
 
-    return True, None
+    linkedin_encontrado = extraer_linkedin_de_paginas(paginas_html)
+    return True, email_encontrado, linkedin_encontrado
 
 
 def buscar_en_hunter(dominio):
@@ -186,6 +280,7 @@ def buscar_en_hunter(dominio):
 
 
 def ejecutar_recoleccion(resultados_por_pais=5):
+    asegurar_cabecera_csv()
     webs_vistas = cargar_webs_existentes()
     emails_vistos = set()
     print("🚀 Iniciando recolección autónoma global de tiendas (5 continentes)...\n")
@@ -211,7 +306,7 @@ def ejecutar_recoleccion(resultados_por_pais=5):
                 webs_vistas.add(dominio)
 
                 print(f"   🔎 Analizando {dominio}...")
-                es_tienda, email = validar_tienda_y_extraer_email(dominio)
+                es_tienda, email, linkedin = validar_tienda_y_extraer_datos(dominio)
 
                 if not es_tienda:
                     print(f"   ⏭️ Descartado ({dominio} no parece una tienda con carrito activo)")
@@ -225,16 +320,24 @@ def ejecutar_recoleccion(resultados_por_pais=5):
                         nombre = nombre_hunter
                         email = email_hunter
 
-                if email:
-                    email_norm = email.strip().lower()
-                    if email_norm in emails_vistos:
+                if email or linkedin:
+                    email_norm = email.strip().lower() if email else ""
+                    if email_norm and email_norm in emails_vistos:
                         print(f"   ⏭️ Email duplicado en esta corrida ({email_norm})")
                         continue
-                    emails_vistos.add(email_norm)
-                    print(f"   ✅ ¡Tienda verificada y lead capturado! {email_norm} ({pais})")
-                    guardar_lead_maestro(nombre, email_norm, dominio, pais)
+                    if email_norm:
+                        emails_vistos.add(email_norm)
+
+                    info_extra = []
+                    if email_norm:
+                        info_extra.append(f"Email: {email_norm}")
+                    if linkedin:
+                        info_extra.append(f"LinkedIn: {linkedin}")
+
+                    print(f"   ✅ ¡Lead capturado! {' | '.join(info_extra)} ({pais})")
+                    guardar_lead_maestro(nombre, email_norm, dominio, pais, linkedin)
                 else:
-                    print(f"   ❌ Tienda verificada, pero sin email público visible en {dominio}")
+                    print(f"   ❌ Tienda verificada, pero sin email ni LinkedIn visible en {dominio}")
 
                 time.sleep(1.5)
 

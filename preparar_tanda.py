@@ -30,33 +30,93 @@ def detectar_lang_app(pais):
     return "English"
 
 
+def obtener_saludo(nombre):
+    if not nombre or nombre.strip().lower() in ("", "equipo", "emprendedor", "team"):
+        return ""
+    return nombre.strip().split()[0]
+
+
+def armar_nota(nombre, web, pais):
+    saludo = obtener_saludo(nombre)
+    lang = detectar_lang_app(pais)
+
+    if lang == "Español":
+        inicio = f"¡Hola {saludo}!" if saludo else "¡Hola!"
+        nota = (
+            f"{inicio} Vi {web} y noté un par de detalles de fricción en el checkout "
+            f"que pueden frenar ventas. Si te sirve, te paso un pantallazo rápido sin compromiso."
+        )
+    elif lang == "Português":
+        inicio = f"Olá, {saludo}!" if saludo else "Olá!"
+        nota = (
+            f"{inicio} Dei uma olhada na {web} e notei alguns pontos de atrito no checkout "
+            f"que podem travar vendas. Se fizer sentido, te envio um resumo rápido sem compromisso."
+        )
+    elif lang == "Italiano":
+        inicio = f"Ciao {saludo}!" if saludo else "Ciao!"
+        nota = (
+            f"{inicio} Ho dato un'occhiata a {web} e ho notato alcuni punti di attrito nel checkout "
+            f"che possono frenare le vendite. Se ti va, ti mando una panoramica veloce senza impegno."
+        )
+    elif lang == "Français":
+        inicio = f"Bonjour {saludo} !" if saludo else "Bonjour !"
+        nota = (
+            f"{inicio} J'ai parcouru {web} et remarqué quelques points de friction au checkout "
+            f"qui peuvent freiner les ventes. Si ça vous dit, je vous envoie un aperçu rapide sans engagement."
+        )
+    else:
+        inicio = f"Hi {saludo}!" if saludo else "Hi!"
+        nota = (
+            f"{inicio} I checked out {web} and noticed a couple of checkout friction points "
+            f"that might be holding back conversions. Happy to share a quick, no-strings overview if helpful."
+        )
+
+    return nota[:295]
+
+
+def armar_dm(nombre, web, pais):
+    saludo = obtener_saludo(nombre)
+    lang_app = detectar_lang_app(pais)
+    url_directa = f"{APP_URL}?store={quote(f'https://{web}', safe='')}&lang={quote(lang_app, safe='')}"
+
+    if lang_app == "Español":
+        inicio = f"¡Gracias por conectar, {saludo}!" if saludo else "¡Gracias por conectar!"
+        return (
+            f"{inicio} Te dejé el diagnóstico preliminar de {web} listo acá "
+            f"para que lo veas directo: {url_directa}"
+        )
+    elif lang_app == "Português":
+        inicio = f"Obrigado por conectar, {saludo}!" if saludo else "Obrigado por conectar!"
+        return (
+            f"{inicio} Deixei o diagnóstico preliminar da {web} pronto aqui "
+            f"para você ver direto: {url_directa}"
+        )
+    elif lang_app == "Italiano":
+        inicio = f"Grazie per il collegamento, {saludo}!" if saludo else "Grazie per il collegamento!"
+        return (
+            f"{inicio} Ho preparato la diagnosi preliminare di {web} qui "
+            f"così puoi vederla subito: {url_directa}"
+        )
+    elif lang_app == "Français":
+        inicio = f"Merci pour la connexion, {saludo} !" if saludo else "Merci pour la connexion !"
+        return (
+            f"{inicio} J'ai préparé le diagnostic préliminaire de {web} ici "
+            f"pour que vous puissiez le consulter directement : {url_directa}"
+        )
+    else:
+        inicio = f"Thanks for connecting, {saludo}!" if saludo else "Thanks for connecting!"
+        return (
+            f"{inicio} I put together the preliminary diagnostic for {web} right here "
+            f"so you can check it directly: {url_directa}"
+        )
+
+
 def limpiar_web(web):
     w = (web or "").strip().lower()
     for pref in ("https://", "http://", "www."):
         if w.startswith(pref):
             w = w[len(pref):]
     return w.split("/")[0].strip()
-
-
-def armar_nota(nombre, web):
-    saludo = nombre.strip().split()[0] if nombre and nombre.strip().lower() not in ("", "equipo", "emprendedor") else ""
-    inicio = f"¡Hola {saludo}!" if saludo else "¡Hola!"
-    nota = (
-        f"{inicio} Vi {web} y noté un par de detalles de fricción en el checkout "
-        f"que pueden frenar ventas. Si te sirve, te paso un pantallazo rápido sin compromiso."
-    )
-    return nota[:295]
-
-
-def armar_dm(nombre, web, pais):
-    saludo = nombre.strip().split()[0] if nombre and nombre.strip().lower() not in ("", "equipo", "emprendedor") else ""
-    inicio = f"¡Gracias por conectar, {saludo}!" if saludo else "¡Gracias por conectar!"
-    lang_app = detectar_lang_app(pais)
-    url_directa = f"{APP_URL}?store={quote(f'https://{web}', safe='')}&lang={quote(lang_app, safe='')}"
-    return (
-        f"{inicio} Te dejé el diagnóstico preliminar de {web} listo acá "
-        f"para que lo veas directo: {url_directa}"
-    )
 
 
 def preparar_tanda(archivo_entrada="prospectos_storecheck.csv"):
@@ -86,13 +146,14 @@ def preparar_tanda(archivo_entrada="prospectos_storecheck.csv"):
                 "nombre": nombre,
                 "web": web,
                 "pais": pais,
+                "idioma": detectar_lang_app(pais),
                 "linkedin": linkedin_url,
-                "nota_conexion": armar_nota(nombre, web),
+                "nota_conexion": armar_nota(nombre, web, pais),
                 "dm_post_aceptacion": armar_dm(nombre, web, pais),
             })
 
     with open(ARCHIVO_SALIDA, mode="w", encoding="utf-8-sig", newline="") as f:
-        campos = ["nombre", "web", "pais", "linkedin", "nota_conexion", "dm_post_aceptacion"]
+        campos = ["nombre", "web", "pais", "idioma", "linkedin", "nota_conexion", "dm_post_aceptacion"]
         writer = csv.DictWriter(f, fieldnames=campos)
         writer.writeheader()
         writer.writerows(filas)

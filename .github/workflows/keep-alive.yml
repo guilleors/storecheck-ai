@@ -11,6 +11,6 @@ jobs:
     steps:
       - name: Ping Streamlit app
         run: |
-          code=$(curl -sL -o /dev/null -w "%{http_code}" --max-time 30 "https://storecheck-ai.streamlit.app/")
+          code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 -A "Mozilla/5.0" "https://storecheck-ai.streamlit.app/")
           echo "HTTP status: $code"
-          test "$code" -lt 500
+          test "$code" -gt 0 -a "$code" -lt 500

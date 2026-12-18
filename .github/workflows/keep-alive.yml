@@ -1,0 +1,16 @@
+name: Keep StoreCheck AI Awake
+
+on:
+  schedule:
+    - cron: "0 */6 * * *" # Cada 6 horas (UTC)
+  workflow_dispatch: # Permite dispararlo a mano desde GitHub
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Streamlit app
+        run: |
+          code=$(curl -sL -o /dev/null -w "%{http_code}" --max-time 30 "https://storecheck-ai.streamlit.app/")
+          echo "HTTP status: $code"
+          test "$code" -lt 500

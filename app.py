@@ -106,6 +106,15 @@ def resolve_language_name(raw_lang):
     return aliases.get(lower)
 
 
+def build_language_system_rule(target_language):
+    if target_language == "English":
+        return "CRITICAL: Output MUST be 100% in English."
+    return (
+        f"CRITICAL: Output MUST be 100% in {target_language}. "
+        "Do not write headings, bullets, explanations, or filler in English."
+    )
+
+
 # --- MANEJADOR DE PÁGINAS LEGALES INTERNAS ---
 legal_page = st.query_params.get("page", "main")
 
@@ -759,6 +768,8 @@ def call_groq_chat(client_instance, messages, temperature=0.7, max_tokens=1600):
 
 
 def build_report_text(client_instance, store_url, sd, report_language, doc_type="audit", comp_info=""):
+    lang_rule = build_language_system_rule(report_language)
+
     if doc_type == "playbook":
         prompt = f"""
         You are a master e-commerce CRO architect and senior full-stack developer.
@@ -782,7 +793,7 @@ def build_report_text(client_instance, store_url, sd, report_language, doc_type=
         5. Never cut off mid-sentence or leave a trailing number at the end. Complete every section and bullet point cleanly.
         6. Write the response entirely in professional, corporate {report_language}.
         """
-        system_msg = "You are an elite technical consultant and e-commerce conversion architect."
+        system_msg = f"You are an elite technical consultant and e-commerce conversion architect. {lang_rule}"
         tokens_limit = 4500
     else:
         prompt = f"""
@@ -810,7 +821,7 @@ def build_report_text(client_instance, store_url, sd, report_language, doc_type=
            4. Evaluación de ventaja competitiva
            5. Guía de implementación paso a paso
         """
-        system_msg = "You are an elite corporate technical consultant and native copyeditor specializing in e-commerce optimization."
+        system_msg = f"You are an elite corporate technical consultant and native copyeditor specializing in e-commerce optimization. {lang_rule}"
         tokens_limit = 2000
 
     messages = [
@@ -984,8 +995,9 @@ def render_playbook_section(
 
 
 # --- CAPTURAR URL E IDIOMA DESDE QUERY PARAMS O ÚLTIMA TIENDA GUARDADA ---
+raw_query_lang = st.query_params.get("lang", "")
 query_store = normalize_store_url(st.query_params.get("store", ""))
-query_lang = resolve_language_name(st.query_params.get("lang", ""))
+query_lang = resolve_language_name(raw_query_lang)
 
 if query_store and "store_url_input" not in st.session_state:
     st.session_state["store_url_input"] = query_store
@@ -993,8 +1005,9 @@ if query_store and "store_url" not in st.session_state:
     st.session_state["store_url"] = query_store
     save_last_store_url(query_store)
 
-if query_lang and "ui_language_select" not in st.session_state:
+if query_lang and st.session_state.get("_applied_query_lang") != raw_query_lang:
     st.session_state["ui_language_select"] = query_lang
+    st.session_state["_applied_query_lang"] = raw_query_lang
 
 # --- BARRA LATERAL ---
 ui_language = st.sidebar.selectbox(
@@ -1287,8 +1300,9 @@ if run_audit:
                 Keep it sharp, grounded strictly in the extracted data, and write the response entirely in {ui_language}.
                 """
 
+            preview_lang_rule = build_language_system_rule(ui_language)
             messages = [
-                {"role": "system", "content": "You are an expert e-commerce Mystery Shopper and CRO auditor."},
+                {"role": "system", "content": f"You are an expert e-commerce Mystery Shopper and CRO auditor. {preview_lang_rule}"},
                 {"role": "user", "content": preview_prompt},
             ]
 
@@ -1520,3 +1534,6 @@ st.markdown(
     f"</p>",
     unsafe_allow_html=True,
 )
+```[cite: 7]
+
+*Verificación:* Subí este `app.py` al repo, esperá el redeploy de Streamlit y probá abrir `[https://storecheck-ai.streamlit.app/?store=https://ejemplo.es&lang=Espa%C3%B1ol](https://storecheck-ai.streamlit.app/?store=https://ejemplo.es&lang=Espa%C3%B1ol)` en incógnito para confirmar que el select arranque en `Español` y el diagnóstico salga en español[cite: 7].

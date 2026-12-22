@@ -158,8 +158,36 @@ def build_checkout_url(base_checkout_url, redirect_base_url, store_url, extra_pa
     return f"{base_checkout_url}?checkout[redirect_url]={quote(full_redirect, safe='')}"
 
 
+def _fetch_html_with_fallback(url, headers):
+    candidates = [url]
+    if "://www." in url:
+        candidates.append(url.replace("://www.", "://", 1))
+    else:
+        candidates.append(url.replace("://", "://www.", 1))
+
+    last_error = None
+    for candidate in candidates:
+        try:
+            resp = requests.get(candidate, headers=headers, timeout=12, allow_redirects=True)
+            if resp.status_code in [403, 401]:
+                last_error = "El sitio cuenta con políticas de seguridad (WAF / Cloudflare) que bloquean accesos automatizados."
+                continue
+            if resp.status_code != 200:
+                last_error = f"Código de estado HTTP devuelto: {resp.status_code}"
+                continue
+            return resp
+        except requests.exceptions.Timeout:
+            last_error = "La solicitud expiró (Timeout). El servidor tardó demasiado en responder."
+        except requests.exceptions.ConnectionError:
+            last_error = "Error de conexión. Verificá que la URL sea correcta o que el sitio web esté online."
+        except Exception as e:
+            last_error = str(e)
+
+    return last_error
+
+
 def scrape_store_data(url):
-    """Extrae datos reales del sitio con headers avanzados y manejo de seguridad anti-bots."""
+    """Extrae datos reales del sitio con detección de bloqueos anti-bot y lecturas parciales."""
     try:
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
@@ -167,19 +195,15 @@ def scrape_store_data(url):
             "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
             "Accept-Encoding": "gzip, deflate, br",
             "Connection": "keep-alive",
-            "Upgrade-Insecure-Requests": "1"
+            "Upgrade-Insecure-Requests": "1",
         }
-        url = normalize_store_url(url)
+        normalized_url = normalize_store_url(url)
+        fetched = _fetch_html_with_fallback(normalized_url, headers)
 
-        response = requests.get(url, headers=headers, timeout=12)
+        if isinstance(fetched, str):
+            return False, fetched
 
-        if response.status_code in [403, 401]:
-            return False, "El sitio cuenta con estrictas políticas de seguridad (WAF / Cloudflare) que bloquean accesos automatizados."
-
-        if response.status_code != 200:
-            return False, f"Código de estado HTTP devuelto: {response.status_code}"
-
-        soup = BeautifulSoup(response.text, "html.parser")
+        soup = BeautifulSoup(fetched.text, "html.parser")
 
         title = soup.title.string.strip() if soup.title and soup.title.string else "Sin título"
         meta_desc = ""
@@ -187,7 +211,7 @@ def scrape_store_data(url):
         if desc_tag:
             meta_desc = desc_tag.get("content", "").strip()
 
-        html_content = response.text.lower()
+        html_content = fetched.text.lower()
         platform = "Personalizada / Genérica"
         if "shopify" in html_content or "cdn.shopify.com" in html_content:
             platform = "Shopify"
@@ -221,7 +245,21 @@ def scrape_store_data(url):
 
         for script in soup(["script", "style", "nav", "footer"]):
             script.extract()
-        visible_text = soup.get_text(separator=" ", strip=True)[:2500]
+        visible_text = soup.get_text(separator=" ", strip=True)
+        visible_snippet = visible_text[:2500]
+
+        challenge_markers = [
+            "just a moment",
+            "attention required",
+            "cf-browser-verification",
+            "enable javascript and cookies",
+            "checking your browser",
+            "ddos-guard",
+            "access denied",
+        ]
+        hit_challenge = any(m in html_content for m in challenge_markers)
+        low_content = len(visible_text.strip()) < 150 or title == "Sin título"
+        limited_scrape = hit_challenge or low_content
 
         scraped_data = {
             "title": title,
@@ -230,19 +268,35 @@ def scrape_store_data(url):
             "has_cart_button": has_cart_button,
             "has_checkout_link": has_checkout_link,
             "payment_gateways": payment_gateways if payment_gateways else ["No detectadas explícitamente"],
-            "raw_text": visible_text,
+            "raw_text": visible_snippet,
+            "limited_scrape": limited_scrape,
+            "scrape_reason": (
+                "Desafío anti-bot o contenido renderizado por JS no visible en HTML estático."
+                if limited_scrape
+                else ""
+            ),
         }
         return True, scraped_data
-    except requests.exceptions.Timeout:
-        return False, "La solicitud expiró (Timeout). El servidor tardó demasiado en responder."
-    except requests.exceptions.ConnectionError:
-        return False, "Error de conexión. Verificá que la URL sea correcta o que el sitio web esté online."
     except Exception as e:
         return False, str(e)
 
 
 def calculate_store_metrics(scraped_data, language):
-    """Calcula puntajes dinámicos y adapta los textos de estado móvil al idioma."""
+    """Calcula puntajes dinámicos y evita penalizar como caído un sitio con lectura limitada."""
+    if scraped_data.get("limited_scrape"):
+        seo_score = 70
+        health_score = 70
+        speed_index = "N/D"
+        limited_labels = {
+            "Español": "Parcial (WAF/JS)",
+            "English": "Partial (WAF/JS)",
+            "Português": "Parcial (WAF/JS)",
+            "Italiano": "Parziale (WAF/JS)",
+            "Français": "Partiel (WAF/JS)",
+            "中文 (Chinese)": "部分 (WAF/JS)",
+        }
+        return health_score, seo_score, speed_index, limited_labels.get(language, "Partial (WAF/JS)")
+
     seo_score = 100
     if not scraped_data.get("title") or scraped_data.get("title") == "Sin título":
         seo_score -= 35
@@ -279,7 +333,7 @@ def calculate_store_metrics(scraped_data, language):
         "Italiano": {"Optimal": "Ottimale", "Warning": "Attenzione", "Critical": "Critico"},
         "Français": {"Optimal": "Optimal", "Warning": "Attention", "Critical": "Critique"},
         "中文 (Chinese)": {"Optimal": "极佳", "Warning": "需注意", "Critical": "严重"},
-        "English": {"Optimal": "Optimal", "Warning": "Warning", "Critical": "Critical"}
+        "English": {"Optimal": "Optimal", "Warning": "Warning", "Critical": "Critical"},
     }
 
     mobile_readiness = translations.get(language, translations["English"]).get(raw_status, raw_status)
@@ -319,7 +373,7 @@ def _is_code_line(line_stripped):
     code_markers = [
         "{", "}", ";", "</", "<script", "<div", "const ", "let ", "var ",
         "function ", "@media", "display:", "padding:", "margin:", "color:",
-        "background", "border", "width:", "font-", "priceCurrency", '"@context"'
+        "background", "border", "width:", "font-", "priceCurrency", '"@context"',
     ]
     return any(m in line_stripped for m in code_markers)
 
@@ -468,60 +522,60 @@ def generate_pdf_report(store_url, audit_text, language, health, seo, speed, mob
         rightMargin=54,
         leftMargin=54,
         topMargin=54,
-        bottomMargin=54
+        bottomMargin=54,
     )
     styles = getSampleStyleSheet()
     story = []
 
     title_style = ParagraphStyle(
-        'ReportTitle',
-        parent=styles['Heading1'],
+        "ReportTitle",
+        parent=styles["Heading1"],
         fontSize=18,
         leading=22,
-        textColor=colors.HexColor('#0F172A'),
-        spaceAfter=4
+        textColor=colors.HexColor("#0F172A"),
+        spaceAfter=4,
     )
     meta_style = ParagraphStyle(
-        'ReportMeta',
-        parent=styles['Normal'],
+        "ReportMeta",
+        parent=styles["Normal"],
         fontSize=10,
         leading=14,
-        textColor=colors.HexColor('#64748B'),
-        spaceAfter=15
+        textColor=colors.HexColor("#64748B"),
+        spaceAfter=15,
     )
     body_style = ParagraphStyle(
-        'ReportBody',
-        parent=styles['Normal'],
+        "ReportBody",
+        parent=styles["Normal"],
         fontSize=10,
         leading=15,
-        textColor=colors.HexColor('#334155'),
-        spaceAfter=8
+        textColor=colors.HexColor("#334155"),
+        spaceAfter=8,
     )
     section_heading_style = ParagraphStyle(
-        'SectionHeading',
-        parent=styles['Heading2'],
+        "SectionHeading",
+        parent=styles["Heading2"],
         fontSize=13,
         leading=18,
-        textColor=colors.HexColor('#0F172A'),
+        textColor=colors.HexColor("#0F172A"),
         spaceBefore=16,
-        spaceAfter=6
+        spaceAfter=6,
     )
     h2_style = ParagraphStyle(
-        'ReportH2',
-        parent=styles['Heading2'],
+        "ReportH2",
+        parent=styles["Heading2"],
         fontSize=12,
         leading=16,
-        textColor=colors.HexColor('#0F172A'),
+        textColor=colors.HexColor("#0F172A"),
         spaceBefore=14,
-        spaceAfter=4
+        spaceAfter=4,
     )
     code_style = ParagraphStyle(
-        'CodeBlock',
-        parent=styles['Code'],
-        fontName='Courier',
+        "CodeBlock",
+        parent=styles["Code"],
+        fontName="Courier",
         fontSize=8.5,
         leading=11.5,
-        textColor=colors.HexColor('#0F172A'),
+        textColor=colors.HexColor("#0F172A"),
         spaceBefore=0,
         spaceAfter=0,
     )
@@ -556,16 +610,16 @@ def generate_pdf_report(store_url, audit_text, language, health, seo, speed, mob
 
     t_obj = Table(data_table, colWidths=[252, 252])
     t_obj.setStyle(TableStyle([
-        ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor('#E2E8F0')),
-        ('TEXTCOLOR', (0, 0), (-1, 0), colors.HexColor('#0F172A')),
-        ('ALIGN', (0, 0), (0, -1), 'LEFT'),
-        ('ALIGN', (1, 0), (1, -1), 'LEFT'),
-        ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-        ('BOTTOMPADDING', (0, 0), (-1, -1), 7),
-        ('TOPPADDING', (0, 0), (-1, -1), 7),
-        ('LEFTPADDING', (0, 0), (-1, -1), 10),
-        ('RIGHTPADDING', (0, 0), (-1, -1), 10),
-        ('GRID', (0, 0), (-1, -1), 0.5, colors.HexColor('#CBD5E1')),
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#E2E8F0")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.HexColor("#0F172A")),
+        ("ALIGN", (0, 0), (0, -1), "LEFT"),
+        ("ALIGN", (1, 0), (1, -1), "LEFT"),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+        ("TOPPADDING", (0, 0), (-1, -1), 7),
+        ("LEFTPADDING", (0, 0), (-1, -1), 10),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 10),
+        ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
     ]))
 
     story.append(t_obj)
@@ -598,7 +652,7 @@ def generate_pdf_report(store_url, audit_text, language, health, seo, speed, mob
             continue
         if any(b_lower.startswith(prefix) for prefix in ["hola", "aquí tienes", "después de analizar", "estimado", "presento"]):
             continue
-        if re.match(r'^\d+\.?$', b_clean):
+        if re.match(r"^\d+\.?$", b_clean):
             continue
 
         snippet_key = b_lower[:70]
@@ -608,7 +662,7 @@ def generate_pdf_report(store_url, audit_text, language, health, seo, speed, mob
         cleaned_blocks.append(b_clean)
 
     for block in cleaned_blocks:
-        lines = [ln.strip() for ln in block.split("\n") if ln.strip() and not re.match(r'^\d+\.?$', ln.strip())]
+        lines = [ln.strip() for ln in block.split("\n") if ln.strip() and not re.match(r"^\d+\.?$", ln.strip())]
         if not lines:
             continue
 
@@ -624,12 +678,12 @@ def generate_pdf_report(store_url, audit_text, language, health, seo, speed, mob
 
         formatted_lines = []
         for line in lines:
-            if re.match(r'^\|?[\s\-:]+\|[\s\-:|]+$', line):
+            if re.match(r"^\|?[\s\-:]+\|[\s\-:|]+$", line):
                 continue
             if line.startswith("```"):
                 continue
 
-            line_no_hash = re.sub(r'^#+\s*', '', line).strip()
+            line_no_hash = re.sub(r"^#+\s*", "", line).strip()
 
             if line_no_hash.lower() in ["json", "css", "javascript", "js", "html"]:
                 continue
@@ -645,10 +699,10 @@ def generate_pdf_report(store_url, audit_text, language, health, seo, speed, mob
                 continue
 
             if doc_type == "audit":
-                line_clean = re.sub(r'\$.*?\$', '', line_clean)
-                line_clean = line_clean.replace('$', '')
+                line_clean = re.sub(r"\$.*?\$", "", line_clean)
+                line_clean = line_clean.replace("$", "")
 
-            if re.match(r'^[1-5]\.\s+[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]', line_clean) and len(line_clean) < 85:
+            if re.match(r"^[1-5]\.\s+[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]", line_clean) and len(line_clean) < 85:
                 if formatted_lines:
                     story.append(Paragraph("<br/>".join(formatted_lines), body_style))
                     formatted_lines = []
@@ -769,6 +823,13 @@ def call_groq_chat(client_instance, messages, temperature=0.7, max_tokens=1600):
 
 def build_report_text(client_instance, store_url, sd, report_language, doc_type="audit", comp_info=""):
     lang_rule = build_language_system_rule(report_language)
+    scrape_note = (
+        "WARNING: Static HTTP scraping was partially blocked/limited (WAF or JS rendering). "
+        "Do NOT claim the store is down, dead, or missing DNS/SSL/index.html. "
+        "Mark unreadable fields as 'No verificable por scraping HTTP'."
+        if sd.get("limited_scrape")
+        else ""
+    )
 
     if doc_type == "playbook":
         prompt = f"""
@@ -779,6 +840,7 @@ def build_report_text(client_instance, store_url, sd, report_language, doc_type=
         - Cart/Checkout Ready: {sd['has_cart_button']} / {sd['has_checkout_link']}
         - Gateways: {', '.join(sd['payment_gateways'])}
         - Snippet: {sd['raw_text'][:1800]}
+        {scrape_note}
 
         Generate a complete, clear, and practical Technical Implementation Playbook Pro.
         STRICT RULES:
@@ -806,6 +868,7 @@ def build_report_text(client_instance, store_url, sd, report_language, doc_type=
         - Checkout Flow Link Detected: {sd['has_checkout_link']}
         - Payment Gateways Found: {', '.join(sd['payment_gateways'])}
         - Content Snippet: {sd['raw_text'][:1800]}
+        {scrape_note}
 
         Provide a concise, highly professional, and deep technical audit report based strictly on these elements.
         STRICT EDITORIAL & STRUCTURAL RULES:
@@ -1213,7 +1276,7 @@ with st.form(key="audit_form"):
     store_url = st.text_input(
         t["url_label"],
         placeholder=t["url_placeholder"],
-        key="store_url_input"
+        key="store_url_input",
     )
 
     competitor_url = ""
@@ -1221,7 +1284,7 @@ with st.form(key="audit_form"):
         competitor_url = st.text_input(
             t["competitor_label"],
             placeholder=t["competitor_placeholder"],
-            key="competitor_url_input"
+            key="competitor_url_input",
         )
 
     col_btn1, col_btn2 = st.columns([4, 1])
@@ -1261,6 +1324,14 @@ if run_audit:
 
             progress_bar.progress(75)
 
+            scrape_guard = (
+                "IMPORTANT: The static HTTP request only got partial/blocked output (WAF/challenge or JS-rendered shell). "
+                "Do NOT say the site is dead, offline, or missing DNS/SSL/index.html. "
+                "Explicitly note that checkout/DOM visibility could not be verified from static HTML alone."
+                if scraped_data.get("limited_scrape")
+                else ""
+            )
+
             if enable_comparison and comp_scraped_data:
                 preview_prompt = f"""
                 You are an elite e-commerce CRO specialist and competitive market analyst. Compare two stores:
@@ -1277,6 +1348,7 @@ if run_audit:
                 - Cart/Checkout Ready: {comp_scraped_data['has_cart_button']} / {comp_scraped_data['has_checkout_link']}
                 - Gateways: {', '.join(comp_scraped_data['payment_gateways'])}
                 - Snippet: {comp_scraped_data['raw_text'][:900]}
+                {scrape_guard}
 
                 Provide a head-to-head competitive teaser highlighting 3 key advantages or conversion gaps Store A has over Competitor B (and vice versa). Keep it sharp and analytical.
                 Write the response entirely in {ui_language}.
@@ -1292,6 +1364,7 @@ if run_audit:
                 - Checkout Flow Link Detected: {scraped_data['has_checkout_link']}
                 - Payment Gateways Found: {', '.join(scraped_data['payment_gateways'])}
                 - Content Snippet: {scraped_data['raw_text'][:1200]}
+                {scrape_guard}
 
                 Act as if you just tried to navigate this store as a customer trying to buy. Provide an executive teaser highlighting 3 points in this exact order:
                 1. Home page status, title, and meta description / catalog clarity.
@@ -1357,7 +1430,14 @@ if has_session_audit:
     if active_store_url:
         save_last_store_url(active_store_url)
 
-    health, seo, speed, mobile = calculate_store_metrics(st.session_state["scraped_data"], ui_language)
+    scraped_ref = st.session_state["scraped_data"]
+    if scraped_ref.get("limited_scrape"):
+        st.warning(
+            "⚠️ Lectura parcial del sitio: el servidor o un filtro anti-bot/JS no expuso todo el HTML "
+            "a la petición directa. Los puntajes y el diagnóstico se muestran como orientativos y no implican que la tienda esté caída."
+        )
+
+    health, seo, speed, mobile = calculate_store_metrics(scraped_ref, ui_language)
 
     st.markdown(f"### {t['preview_title']}: {health}/100")
 

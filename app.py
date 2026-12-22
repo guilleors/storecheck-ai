@@ -1534,6 +1534,3 @@ st.markdown(
     f"</p>",
     unsafe_allow_html=True,
 )
-```[cite: 7]
-
-*Verificación:* Subí este `app.py` al repo, esperá el redeploy de Streamlit y probá abrir `[https://storecheck-ai.streamlit.app/?store=https://ejemplo.es&lang=Espa%C3%B1ol](https://storecheck-ai.streamlit.app/?store=https://ejemplo.es&lang=Espa%C3%B1ol)` en incógnito para confirmar que el select arranque en `Español` y el diagnóstico salga en español[cite: 7].

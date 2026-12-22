@@ -2,7 +2,7 @@ name: Keep StoreCheck AI Awake
 
 on:
   schedule:
-    - cron: "0 */6 * * *" # Cada 6 horas (UTC)
+    - cron: "*/30 * * * *" # Cada 30 minutos (UTC)
   workflow_dispatch: # Permite dispararlo a mano desde GitHub
 
 jobs:

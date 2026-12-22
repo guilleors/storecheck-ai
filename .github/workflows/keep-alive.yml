@@ -8,9 +8,34 @@ on:
 jobs:
   ping:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - name: Ping Streamlit app
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install Playwright Chromium
         run: |
-          code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 30 -A "Mozilla/5.0" "https://storecheck-ai.streamlit.app/")
-          echo "HTTP status: $code"
-          test "$code" -gt 0 -a "$code" -lt 500
+          npm init -y >/dev/null 2>&1
+          npm install --no-save playwright
+          npx playwright install --with-deps chromium
+
+      - name: Open Streamlit app in real browser
+        run: |
+          node -e '
+            const { chromium } = require("playwright");
+            (async () => {
+              const browser = await chromium.launch({ headless: true });
+              const page = await browser.newPage();
+              const res = await page.goto("https://storecheck-ai.streamlit.app/", {
+                waitUntil: "domcontentloaded",
+                timeout: 60000
+              });
+              console.log("HTTP status:", res ? res.status() : "no-res");
+              await page.waitForTimeout(8000);
+              const title = await page.title();
+              console.log("Page title:", title);
+              await browser.close();
+            })();
+          '

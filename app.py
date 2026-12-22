@@ -115,6 +115,59 @@ def build_language_system_rule(target_language):
     )
 
 
+def get_limited_scrape_teaser(language, store_url):
+    messages = {
+        "Español": (
+            f"No fue posible leer el HTML completo de **{store_url}** mediante una petición HTTP directa "
+            "(el sitio probablemente utiliza protección anti-bot/WAF o renderizado dinámico por JavaScript). "
+            "Esto **no significa** que la tienda esté caída ni que tenga problemas de seguridad o malware. "
+            "Para evaluar el flujo de compra con precisión, se requiere una revisión manual en navegador."
+        ),
+        "English": (
+            f"The full HTML of **{store_url}** could not be read via a direct HTTP request "
+            "(the site likely uses anti-bot/WAF protection or dynamic JavaScript rendering). "
+            "This **does not mean** the store is down or has security/malware issues. "
+            "A manual browser review is required to accurately evaluate the checkout flow."
+        ),
+        "Português": (
+            f"Não foi possível ler o HTML completo de **{store_url}** por meio de uma requisição HTTP direta "
+            "(o site provavelmente usa proteção anti-bot/WAF ou renderização dinâmica via JavaScript). "
+            "Isso **não significa** que a loja esteja fora do ar ou com problemas de segurança/malware. "
+            "É necessária uma revisão manual no navegador para avaliar o fluxo de compra."
+        ),
+        "Italiano": (
+            f"Non è stato possibile leggere l'HTML completo di **{store_url}** tramite richiesta HTTP diretta "
+            "(il sito utilizza probabilmente protezione anti-bot/WAF o rendering dinamico JavaScript). "
+            "Questo **non significa** che il negozio sia offline o abbia problemi di sicurezza/malware. "
+            "Per valutare con precisione il checkout è necessaria una verifica manuale nel browser."
+        ),
+        "Français": (
+            f"Il n'a pas été possible de lire le HTML complet de **{store_url}** via une requête HTTP directe "
+            "(le site utilise probablement une protection anti-bot/WAF ou un rendu JavaScript dynamique). "
+            "Cela **ne signifie pas** que la boutique est hors ligne ou présente un problème de sécurité/malware. "
+            "Une vérification manuelle dans le navigateur est nécessaire pour évaluer le tunnel d'achat."
+        ),
+        "中文 (Chinese)": (
+            f"无法通过直接 HTTP 请求读取 **{store_url}** 的完整 HTML"
+            "（该站点可能使用了反爬虫/WAF 保护或动态 JavaScript 渲染）。"
+            "这**并不代表**商店宕机或存在安全/恶意软件问题。"
+            "如需准确评估结账流程，请在浏览器中进行人工检查。"
+        ),
+    }
+    return messages.get(language, messages["Español"])
+
+
+def _is_garbled_text(text):
+    if not text:
+        return True
+    sample = text[:1000]
+    if not sample:
+        return True
+    replacement_count = sample.count("\ufffd")
+    non_printable = sum(1 for ch in sample if ord(ch) < 32 and ch not in "\n\r\t")
+    return (replacement_count / len(sample)) > 0.02 or (non_printable / len(sample)) > 0.02
+
+
 # --- MANEJADOR DE PÁGINAS LEGALES INTERNAS ---
 legal_page = st.query_params.get("page", "main")
 
@@ -187,13 +240,13 @@ def _fetch_html_with_fallback(url, headers):
 
 
 def scrape_store_data(url):
-    """Extrae datos reales del sitio con detección de bloqueos anti-bot y lecturas parciales."""
+    """Extrae datos reales del sitio con detección de bloqueos anti-bot, compresión y lecturas parciales."""
     try:
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
             "Accept-Language": "es-ES,es;q=0.9,en;q=0.8",
-            "Accept-Encoding": "gzip, deflate, br",
+            "Accept-Encoding": "gzip, deflate",
             "Connection": "keep-alive",
             "Upgrade-Insecure-Requests": "1",
         }
@@ -203,7 +256,8 @@ def scrape_store_data(url):
         if isinstance(fetched, str):
             return False, fetched
 
-        soup = BeautifulSoup(fetched.text, "html.parser")
+        raw_html = fetched.text or ""
+        soup = BeautifulSoup(raw_html, "html.parser")
 
         title = soup.title.string.strip() if soup.title and soup.title.string else "Sin título"
         meta_desc = ""
@@ -211,7 +265,7 @@ def scrape_store_data(url):
         if desc_tag:
             meta_desc = desc_tag.get("content", "").strip()
 
-        html_content = fetched.text.lower()
+        html_content = raw_html.lower()
         platform = "Personalizada / Genérica"
         if "shopify" in html_content or "cdn.shopify.com" in html_content:
             platform = "Shopify"
@@ -246,7 +300,6 @@ def scrape_store_data(url):
         for script in soup(["script", "style", "nav", "footer"]):
             script.extract()
         visible_text = soup.get_text(separator=" ", strip=True)
-        visible_snippet = visible_text[:2500]
 
         challenge_markers = [
             "just a moment",
@@ -258,20 +311,23 @@ def scrape_store_data(url):
             "access denied",
         ]
         hit_challenge = any(m in html_content for m in challenge_markers)
+        garbled = _is_garbled_text(visible_text) or _is_garbled_text(raw_html)
         low_content = len(visible_text.strip()) < 150 or title == "Sin título"
-        limited_scrape = hit_challenge or low_content
+        limited_scrape = hit_challenge or garbled or low_content
 
         scraped_data = {
-            "title": title,
-            "meta_description": meta_desc,
+            "title": "No verificable" if limited_scrape else title,
+            "meta_description": "" if limited_scrape else meta_desc,
             "platform": platform,
-            "has_cart_button": has_cart_button,
-            "has_checkout_link": has_checkout_link,
-            "payment_gateways": payment_gateways if payment_gateways else ["No detectadas explícitamente"],
-            "raw_text": visible_snippet,
+            "has_cart_button": False if limited_scrape else has_cart_button,
+            "has_checkout_link": False if limited_scrape else has_checkout_link,
+            "payment_gateways": ["No verificable por scraping HTTP"] if limited_scrape else (
+                payment_gateways if payment_gateways else ["No detectadas explícitamente"]
+            ),
+            "raw_text": "" if limited_scrape else visible_text[:2500],
             "limited_scrape": limited_scrape,
             "scrape_reason": (
-                "Desafío anti-bot o contenido renderizado por JS no visible en HTML estático."
+                "Desafío anti-bot, compresión no decodificada o contenido renderizado por JS no visible en HTML estático."
                 if limited_scrape
                 else ""
             ),
@@ -825,7 +881,7 @@ def build_report_text(client_instance, store_url, sd, report_language, doc_type=
     lang_rule = build_language_system_rule(report_language)
     scrape_note = (
         "WARNING: Static HTTP scraping was partially blocked/limited (WAF or JS rendering). "
-        "Do NOT claim the store is down, dead, or missing DNS/SSL/index.html. "
+        "Do NOT claim the store is down, dead, infected with malware, or missing DNS/SSL/index.html. "
         "Mark unreadable fields as 'No verificable por scraping HTTP'."
         if sd.get("limited_scrape")
         else ""
@@ -891,7 +947,7 @@ def build_report_text(client_instance, store_url, sd, report_language, doc_type=
         {"role": "system", "content": system_msg},
         {"role": "user", "content": prompt},
     ]
-    completion = call_groq_chat(client_instance, messages, temperature=0.25, max_tokens=tokens_limit)
+    completion = call_groq_chat(client_instance, messages, temperature=0.2, max_tokens=tokens_limit)
     return completion.choices[0].message.content
 
 
@@ -1324,65 +1380,58 @@ if run_audit:
 
             progress_bar.progress(75)
 
-            scrape_guard = (
-                "IMPORTANT: The static HTTP request only got partial/blocked output (WAF/challenge or JS-rendered shell). "
-                "Do NOT say the site is dead, offline, or missing DNS/SSL/index.html. "
-                "Explicitly note that checkout/DOM visibility could not be verified from static HTML alone."
-                if scraped_data.get("limited_scrape")
-                else ""
-            )
-
-            if enable_comparison and comp_scraped_data:
-                preview_prompt = f"""
-                You are an elite e-commerce CRO specialist and competitive market analyst. Compare two stores:
-                STORE A (Main): {clean_store_url}
-                - Platform: {scraped_data['platform']}
-                - Title: {scraped_data['title']}
-                - Cart/Checkout Ready: {scraped_data['has_cart_button']} / {scraped_data['has_checkout_link']}
-                - Gateways: {', '.join(scraped_data['payment_gateways'])}
-                - Snippet: {scraped_data['raw_text'][:900]}
-
-                STORE B (Competitor): {competitor_url}
-                - Platform: {comp_scraped_data['platform']}
-                - Title: {comp_scraped_data['title']}
-                - Cart/Checkout Ready: {comp_scraped_data['has_cart_button']} / {comp_scraped_data['has_checkout_link']}
-                - Gateways: {', '.join(comp_scraped_data['payment_gateways'])}
-                - Snippet: {comp_scraped_data['raw_text'][:900]}
-                {scrape_guard}
-
-                Provide a head-to-head competitive teaser highlighting 3 key advantages or conversion gaps Store A has over Competitor B (and vice versa). Keep it sharp and analytical.
-                Write the response entirely in {ui_language}.
-                """
+            if scraped_data.get("limited_scrape"):
+                preview_result = get_limited_scrape_teaser(ui_language, clean_store_url)
             else:
-                preview_prompt = f"""
-                You are an expert e-commerce CRO specialist and a "Mystery Shopper" attempting to buy items on the store {clean_store_url}.
-                Here is the real data extracted from the site:
-                - Platform: {scraped_data['platform']}
-                - Page Title: {scraped_data['title']}
-                - Meta Description: {scraped_data['meta_description']}
-                - Cart Button Detected: {scraped_data['has_cart_button']}
-                - Checkout Flow Link Detected: {scraped_data['has_checkout_link']}
-                - Payment Gateways Found: {', '.join(scraped_data['payment_gateways'])}
-                - Content Snippet: {scraped_data['raw_text'][:1200]}
-                {scrape_guard}
+                if enable_comparison and comp_scraped_data:
+                    preview_prompt = f"""
+                    You are an elite e-commerce CRO specialist and competitive market analyst. Compare two stores:
+                    STORE A (Main): {clean_store_url}
+                    - Platform: {scraped_data['platform']}
+                    - Title: {scraped_data['title']}
+                    - Cart/Checkout Ready: {scraped_data['has_cart_button']} / {scraped_data['has_checkout_link']}
+                    - Gateways: {', '.join(scraped_data['payment_gateways'])}
+                    - Snippet: {scraped_data['raw_text'][:900]}
 
-                Act as if you just tried to navigate this store as a customer trying to buy. Provide an executive teaser highlighting 3 points in this exact order:
-                1. Home page status, title, and meta description / catalog clarity.
-                2. Cart button visibility and checkout flow access.
-                3. Payment gateways and overall purchase friction.
-                Keep it sharp, grounded strictly in the extracted data, and write the response entirely in {ui_language}.
-                """
+                    STORE B (Competitor): {competitor_url}
+                    - Platform: {comp_scraped_data['platform']}
+                    - Title: {comp_scraped_data['title']}
+                    - Cart/Checkout Ready: {comp_scraped_data['has_cart_button']} / {comp_scraped_data['has_checkout_link']}
+                    - Gateways: {', '.join(comp_scraped_data['payment_gateways'])}
+                    - Snippet: {comp_scraped_data['raw_text'][:900]}
 
-            preview_lang_rule = build_language_system_rule(ui_language)
-            messages = [
-                {"role": "system", "content": f"You are an expert e-commerce Mystery Shopper and CRO auditor. {preview_lang_rule}"},
-                {"role": "user", "content": preview_prompt},
-            ]
+                    Provide a head-to-head competitive teaser highlighting 3 key advantages or conversion gaps Store A has over Competitor B (and vice versa). Keep it sharp and analytical.
+                    Write the response entirely in {ui_language}.
+                    """
+                else:
+                    preview_prompt = f"""
+                    You are an expert e-commerce CRO specialist and a "Mystery Shopper" attempting to buy items on the store {clean_store_url}.
+                    Here is the real data extracted from the site:
+                    - Platform: {scraped_data['platform']}
+                    - Page Title: {scraped_data['title']}
+                    - Meta Description: {scraped_data['meta_description']}
+                    - Cart Button Detected: {scraped_data['has_cart_button']}
+                    - Checkout Flow Link Detected: {scraped_data['has_checkout_link']}
+                    - Payment Gateways Found: {', '.join(scraped_data['payment_gateways'])}
+                    - Content Snippet: {scraped_data['raw_text'][:1200]}
 
-            progress_bar.progress(90)
+                    Act as if you just tried to navigate this store as a customer trying to buy. Provide an executive teaser highlighting 3 points in this exact order:
+                    1. Home page status, title, and meta description / catalog clarity.
+                    2. Cart button visibility and checkout flow access.
+                    3. Payment gateways and overall purchase friction.
+                    Keep it sharp, grounded strictly in the extracted data, and write the response entirely in {ui_language}.
+                    """
 
-            chat_completion = call_groq_chat(client, messages, temperature=0.7, max_tokens=900)
-            preview_result = chat_completion.choices[0].message.content
+                preview_lang_rule = build_language_system_rule(ui_language)
+                messages = [
+                    {"role": "system", "content": f"You are an expert e-commerce Mystery Shopper and CRO auditor. {preview_lang_rule}"},
+                    {"role": "user", "content": preview_prompt},
+                ]
+
+                progress_bar.progress(90)
+
+                chat_completion = call_groq_chat(client, messages, temperature=0.3, max_tokens=900)
+                preview_result = chat_completion.choices[0].message.content
 
             progress_bar.progress(100)
             status_text.empty()
@@ -1443,7 +1492,8 @@ if has_session_audit:
 
     col1, col2, col3 = st.columns(3)
     with col1:
-        st.metric(label=t["seo_score_label"], value=f"{seo}%", delta=f"{seo - 70}%")
+        seo_delta = None if scraped_ref.get("limited_scrape") else f"{seo - 70}%"
+        st.metric(label=t["seo_score_label"], value=f"{seo}%", delta=seo_delta)
     with col2:
         st.metric(label=t["speed_index_label"], value=speed)
     with col3:

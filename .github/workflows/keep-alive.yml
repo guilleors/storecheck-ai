@@ -3,7 +3,7 @@ name: Keep StoreCheck AI Awake
 on:
   schedule:
     - cron: "*/15 * * * *" # Cada 15 minutos (UTC)
-  workflow_dispatch: # Permite dispararlo a mano desde GitHub
+  workflow_dispatch:
 
 jobs:
   ping:
@@ -21,7 +21,7 @@ jobs:
           npm install --no-save playwright
           npx playwright install --with-deps chromium
 
-      - name: Open Streamlit app in real browser
+      - name: Open and wake Streamlit app
         run: |
           node -e '
             const { chromium } = require("playwright");
@@ -33,9 +33,20 @@ jobs:
                 timeout: 60000
               });
               console.log("HTTP status:", res ? res.status() : "no-res");
-              await page.waitForTimeout(8000);
-              const title = await page.title();
-              console.log("Page title:", title);
+
+              await page.waitForTimeout(5000);
+
+              const wakeBtn = page.getByRole("button", { name: /Yes, get this app back up!/i });
+              if (await wakeBtn.count() > 0) {
+                console.log("App dormida detectada. Haciendo clic en despertar...");
+                await wakeBtn.first().click();
+                await page.waitForTimeout(25000);
+              } else {
+                console.log("La app ya estaba despierta.");
+                await page.waitForTimeout(5000);
+              }
+
+              console.log("Page title:", await page.title());
               await browser.close();
             })();
           '
